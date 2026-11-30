@@ -50,6 +50,19 @@ export function createWhatsApp({ token, phoneNumberId, version = 'v25.0', fetchI
       template: { name, language: { code: lang }, ...(bodyParams.length ? { components: [{ type: 'body', parameters: bodyParams.map((t) => ({ type: 'text', text: String(t) })) }] } : {}) },
     }),
 
+    /** 파일을 WhatsApp에 올려 media id 받기 (받은 영수증을 다른 사람에게 다시 보낼 때) */
+    async uploadMedia({ base64, mimeType }, filename = 'receipt') {
+      const form = new FormData();
+      form.append('messaging_product', 'whatsapp');
+      form.append('type', mimeType);
+      form.append('file', new Blob([Buffer.from(base64, 'base64')], { type: mimeType }), filename);
+      const res = await fetchImpl(`${base}/${phoneNumberId}/media`, { method: 'POST', headers: auth, body: form });
+      if (!res.ok) throw new Error(`미디어 업로드 실패 ${res.status}: ${await res.text()}`);
+      return (await res.json()).id;
+    },
+    sendImage: (to, id, caption = '') => post({ to, type: 'image', image: { id, ...(caption ? { caption: clip(caption, 1024) } : {}) } }),
+    sendDocument: (to, id, filename, caption = '') => post({ to, type: 'document', document: { id, filename, ...(caption ? { caption: clip(caption, 1024) } : {}) } }),
+
     markRead: (messageId) => post({ status: 'read', message_id: messageId }).catch(() => {}),
 
     /** 미디어 다운로드 → {base64, mimeType} */

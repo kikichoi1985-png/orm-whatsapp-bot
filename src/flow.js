@@ -8,6 +8,7 @@ import {
   ledgerReceiptNo, driveFileName,
 } from './rules.js';
 import { SUPPORTED_MIME } from './extract.js';
+import { isBankStatement, runBankStatements } from './bankflow.js';
 
 /** 홍콩 기준 오늘 ± n일 → YYYY-MM-DD */
 const ymdOffset = (n) => new Date(Date.now() + 8 * 3600e3 + n * 864e5).toISOString().slice(0, 10);
@@ -40,6 +41,7 @@ const HELP_APPROVER = [
   '- 승인 요청 카드에서 [승인·저장] / [분류 변경] / [반려]를 누르세요.',
   '- 카드 내용을 고치려면 답장으로 보내세요 (예: "분류 Drink", "총액 1200", "HKD 732.37", "날짜 2026-10-20").',
   '- "대기"라고 보내면 승인 대기 중인 건을 다시 보여 줘요.',
+  '- HSBC 은행 statement PDF를 보내면 Bank Statement 탭에 새 거래를 적고, 장부와 맞춰 본 뒤 확인할 줄만 알려 줘요.',
 ].join('\n');
 
 export function createBot({
@@ -51,6 +53,8 @@ export function createBot({
   const focus = new Map();      // 승인자 phone -> 마지막으로 본 draftId
   const paidReqs = new Map();   // id -> 입금완료 확인 요청
   const media = new Map();      // draftId -> {base64, mimeType} (메모리만)
+  const preloaded = new Map();  // mediaId -> 이미 내려받은 파일 (statement 판별 때)
+  let bankQueue = Promise.resolve(); // 은행 대조는 한 번에 하나씩
   // 장부에는 영어 업체명·짧은 영어 내역(실제 장부 관행), 원문은 카드·AI_Log에
   const ledgerVendor = (d) => d.vendorEn || d.vendor;
   const ledgerDesc = (d) => d.descEn || d.details;
@@ -104,12 +108,35 @@ export function createBot({
     for (const [id, t] of seen) if (now - t > 864e5) seen.delete(id);
   }
 
+  // ---------- 은행 statement ----------
+  async function handleBankStatements(bufs, phone) {
+    const p = await people();
+    if (p.approvers.length && !p.approvers.includes(phone)) {
+      await wa.sendText(phone, '은행 statement로 보여요. 은행 내역 정리는 회계 담당이 보내 주셔야 해요 (장부에는 적지 않았어요).');
+      return;
+    }
+    await wa.sendText(phone, `은행 statement ${bufs.length > 1 ? `${bufs.length}건을` : '를'} 받았어요. 시트와 맞춰 보는 중이에요… (1~2분)`);
+    const job = bankQueue.then(async () => {
+      try {
+        const { messages, written } = await runBankStatements({ sheets, bufs });
+        for (const m of messages) await wa.sendText(phone, m);
+        log.log?.(`[은행] ${phone} statement ${bufs.length}건 → ${written}줄`);
+      } catch (e) {
+        log.error?.('은행 대조 실패', e);
+        await wa.sendText(phone, '은행 내역을 정리하다 문제가 생겼어요. 시트는 바꾸지 않았거나 일부만 바뀌었을 수 있어요 — Bank Statement 탭 끝부분을 확인해 주세요.').catch(() => {});
+      }
+    });
+    bankQueue = job.catch(() => {});
+    await job;
+  }
+
   // ---------- 판독 ----------
   /** 첨부 내려받기. 연달아 보낸 사진 묶음이면 배열로 돌려준다 */
   async function getMedia(d) {
     if (!media.has(d.id)) {
       const ids = d.mediaIds?.length ? d.mediaIds : [d.mediaId];
-      const files = await Promise.all(ids.map((id) => wa.downloadMedia(id)));
+      const files = await Promise.all(ids.map((id) => (preloaded.has(id) ? preloaded.get(id) : wa.downloadMedia(id))));
+      ids.forEach((id) => preloaded.delete(id));
       media.set(d.id, files.length === 1 ? files[0] : files);
     }
     return media.get(d.id);
@@ -309,7 +336,37 @@ export function createBot({
     }
   }
 
-  async function sendCard(d, approverList) {
+  /** 직원이 보낸 영수증 원본을 승인자에게 (카드 바로 위에). 올린 media id는 30일 유효 → d.outMedia에 보관 */
+  async function sendOriginal(d, phone, force = false) {
+    if (d.phone === phone) return; // 직접 올린 사람에게는 다시 보내지 않음
+    if (!force && (d.origSentTo || []).includes(phone)) return; // 정정 후 카드가 다시 갈 때는 원본 생략
+    if (!wa.uploadMedia) return;
+    try {
+      if (!d.outMedia) {
+        const files = [].concat(await getMedia(d)).filter(Boolean).slice(0, 5);
+        d.outMedia = [];
+        for (let i = 0; i < files.length; i++) {
+          const f = files[i]; const ext = f.mimeType === 'application/pdf' ? 'pdf' : (f.mimeType.split('/')[1] || 'jpg');
+          const filename = `${d.id}${files.length > 1 ? `-${i + 1}` : ''}.${ext}`;
+          d.outMedia.push({ id: await wa.uploadMedia(f, filename), mimeType: f.mimeType, filename });
+        }
+      }
+      const n = d.outMedia.length;
+      for (let i = 0; i < n; i++) {
+        const m = d.outMedia[i];
+        const cap = `📎 ${d.id} 원본${n > 1 ? ` (${i + 1}/${n})` : ''} — ${d.name}`;
+        if (m.mimeType === 'application/pdf') await wa.sendDocument(phone, m.id, m.filename, cap);
+        else await wa.sendImage(phone, m.id, cap);
+      }
+      d.origSentTo = [...new Set([...(d.origSentTo || []), phone])];
+    } catch (e) {
+      if (e.code === 131047 || /re-?engagement|24 hours|outside.*window/i.test(e.message)) throw e;
+      delete d.outMedia; // 업로드 실패·만료 → 다음엔 다시 올림
+      log.warn?.('원본 전달 실패', d.id, e.message);
+    }
+  }
+
+  async function sendCard(d, approverList, forceOriginal = false) {
     const okTitle = d.dup?.kind === 'revision' || (d.dup?.kind === 'credit_note' && d.dup.row) ? '기존 행 수정'
       : d.dup?.kind === 'duplicate' ? '그래도 저장' : '승인·저장';
     const buttons = [
@@ -320,7 +377,7 @@ export function createBot({
     let delivered = 0;
     for (const a of approverList) {
       focus.set(a, d.id);
-      if (await toApprover(a, () => wa.sendButtons(a, body(d, true), buttons))) delivered++;
+      if (await toApprover(a, async () => { await sendOriginal(d, a, forceOriginal); await wa.sendButtons(a, body(d, true), buttons); })) delivered++;
     }
     return delivered;
   }
@@ -375,9 +432,21 @@ export function createBot({
   // ---------- 접수 ----------
   async function startDraft(input, who) {
     const all = Array.isArray(input) ? input : [input];
-    const msgs = all.filter((m) => SUPPORTED_MIME.includes((m.mimeType || '').split(';')[0]));
+    let msgs = all.filter((m) => SUPPORTED_MIME.includes((m.mimeType || '').split(';')[0]));
     if (msgs.length < all.length) await wa.sendText(all[0].from, '사진(JPG/PNG) 또는 PDF로 보내 주세요.');
     if (!msgs.length) return;
+    // 은행 statement PDF는 영수증이 아니라 Bank Statement 대조로 보낸다
+    const statements = [];
+    for (const m of msgs.filter((x) => (x.mimeType || '').startsWith('application/pdf'))) {
+      const f = await wa.downloadMedia(m.mediaId);
+      const buf = Buffer.from(f.base64, 'base64');
+      if (await isBankStatement(buf)) statements.push({ m, buf }); else preloaded.set(m.mediaId, f);
+    }
+    if (statements.length) {
+      await handleBankStatements(statements.map((x) => x.buf), msgs[0].from);
+      msgs = msgs.filter((m) => !statements.some((x) => x.m === m));
+      if (!msgs.length) return;
+    }
     const msg = msgs[0];
     const cfg = await config();
     const d = {
@@ -652,7 +721,7 @@ export function createBot({
     const list = [...drafts.values()].filter((d) => d.state === 'pending');
     const paids = [...paidReqs.values()];
     if (!list.length && !paids.length) return wa.sendText(phone, '승인 대기 중인 건이 없어요.');
-    for (const d of list) { focus.set(phone, d.id); await sendCard(d, [phone]); }
+    for (const d of list) { focus.set(phone, d.id); await sendCard(d, [phone], true); }
     for (const p of paids) await wa.sendButtons(phone, paidCard(p), [{ id: `pok:${p.id}`, title: '반영' }, { id: `pno:${p.id}`, title: '무시' }]);
   }
 

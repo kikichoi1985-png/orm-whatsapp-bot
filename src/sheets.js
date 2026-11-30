@@ -32,6 +32,7 @@ const TAB_DEFAULTS = {
     ['REF_PREPAID', '{name} 선지불, 추후 입금 해야함', '선지불 영수증 저장 시 REF (D11)'],
     ['REF_PAID', '{name} 대표 선지불, 추후 입금완료', '입금완료 반영 시 REF (D11)'],
     ['PAYMENT_ACCOUNT_DEFAULT', '', '입금완료 반영 시 장부 K열(사용된 계좌)에 넣을 기본 계좌. 비워 두면 K열은 그대로'],
+    ['BANK_STATEMENT_LAST', '', '마지막으로 Bank Statement 탭에 정리한 은행 statement 날짜 (비서가 자동 기록)'],
   ],
   [PATTY_TAB]: [PATTY_HEADERS],
   AI_Log: [LOG_HEADERS],
@@ -196,6 +197,31 @@ export function createSheetsStore({ sheetId, serviceAccountJson, cacheMs = 60_00
       })];
       await api.values.append({ spreadsheetId: sheetId, range: 'AI_Log!A:V', valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS', requestBody: { values } });
     },
+
+    // ---- 은행 statement 대조 ----
+    /** 여러 탭의 A~L 원본 값 (날짜는 일련번호) */
+    async readTabsRaw(want) {
+      await loadMeta();
+      const tabs = want.filter((t) => t in tabIds); // 없는 탭은 빈 값
+      if (!tabs.length) return {};
+      const res = await api.values.batchGet({ spreadsheetId: sheetId, ranges: tabs.map((t) => `${q(t)}!A1:L`), valueRenderOption: 'UNFORMATTED_VALUE' });
+      return Object.fromEntries(tabs.map((t, i) => [t, res.data.valueRanges[i].values || []]));
+    },
+    /** Bank Statement: afterRow 다음에 행을 끼워 넣고 A~K를 채운다 (수식·날짜는 시트가 해석) */
+    async insertBankRows(tab, afterRow, values) {
+      if (!(tab in tabIds)) await loadMeta();
+      if (!(tab in tabIds)) throw new Error(`${tab} 탭이 없어요`);
+      await api.batchUpdate({ spreadsheetId: sheetId, requestBody: { requests: [{ insertDimension: { range: { sheetId: tabIds[tab], dimension: 'ROWS', startIndex: afterRow, endIndex: afterRow + values.length }, inheritFromBefore: true } }] } });
+      await api.values.update({ spreadsheetId: sheetId, range: `${q(tab)}!A${afterRow + 1}:K${afterRow + values.length}`, valueInputOption: 'USER_ENTERED', requestBody: { values } });
+    },
+    async setConfig(key, value) {
+      const rows = await get('Config!A1:A');
+      const i = rows.findIndex((r) => String(r[0] || '').trim() === key);
+      if (i >= 0) await api.values.update({ spreadsheetId: sheetId, range: `Config!B${i + 1}`, valueInputOption: 'RAW', requestBody: { values: [[value]] } });
+      else await api.values.append({ spreadsheetId: sheetId, range: 'Config!A:C', valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS', requestBody: { values: [[key, value, '비서가 자동 기록']] } });
+      delete cache.config;
+    },
+    async cellValue(range) { return (await get(range))?.[0]?.[0]; },
 
     // ---- 승인 대기 보관 (서버 재시작 대비) ----
     async loadPending() {

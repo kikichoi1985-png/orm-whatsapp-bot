@@ -4,7 +4,9 @@
   "description": "O'rm 영수증 비서 — WhatsApp Cloud API + Claude + Google Sheets (PoC B01~B03)",
   "type": "module",
   "main": "src/server.js",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node src/server.js",
     "setup-sheet": "node scripts/setup-sheet.js",
@@ -13,6 +15,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^0.60.0",
     "express": "^4.21.2",
-    "googleapis": "^144.0.0"
+    "googleapis": "^144.0.0",
+    "pdfjs-dist": "^4.10.38"
   }
 }

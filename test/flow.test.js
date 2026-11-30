@@ -9,7 +9,7 @@ import { CATEGORIES } from '../src/rules.js';
 const STAFF = '85291110000';   // 한상훈 매니져님 (직원)
 const ACCT = '85292220000';    // 고성찬 (회계)
 
-function harness(extractImpl, { approvers = true, fxImpl, failWindow = false, ledgerSeed = {}, batchMs = 0, drive = null } = {}) {
+function harness(extractImpl, { approvers = true, fxImpl, failWindow = false, ledgerSeed = {}, batchMs = 0, drive = null, forward = false } = {}) {
   const sent = [];
   const tabs = Object.fromEntries(Object.values(CATEGORIES).map((t) => [t, [['No.'], ...(ledgerSeed[t] || [])]]));
   const log = [];
@@ -23,8 +23,16 @@ function harness(extractImpl, { approvers = true, fxImpl, failWindow = false, le
     sendList: async (to, body, _b, rows) => sent.push({ to, kind: 'list', body, rows }),
     sendTemplate: async (to, name) => sent.push({ to, kind: 'template', name }),
     markRead: () => {},
-    downloadMedia: async () => ({ base64: 'AAAA', mimeType: 'image/jpeg' }),
+    downloadMedia: async (id) => ({ base64: 'AAAA', mimeType: String(id).startsWith('pdf') ? 'application/pdf' : 'image/jpeg' }),
   };
+  if (forward) {
+    let up = 0;
+    Object.assign(wa, {
+      uploadMedia: async (f, filename) => { sent.push({ kind: 'upload', filename }); return `up${++up}`; },
+      sendImage: async (to, id, caption) => sent.push({ to, kind: 'image', id, caption }),
+      sendDocument: async (to, id, filename, caption) => sent.push({ to, kind: 'document', id, filename, caption }),
+    });
+  }
   const rowsOf = (tab) => tabs[tab].map((r, i) => ({ r, i })).filter(({ r }) => String(r[0]).startsWith('#')).map(({ r, i }) => ({
     tab, rowNumber: i + 1, no: r[0], file: r[1], receiptNo: r[2], date: r[3], vendor: r[4], currency: r[5], details: r[6], amount: r[7], hkd: r[8], payDate: r[9], account: r[10], ref: r[11] || '',
   }));
@@ -551,4 +559,30 @@ test('Apps Script 드라이브: 비밀값·폴더·파일을 보내고 응답의
   assert.equal(r.name, '2026 EXP (20260473) North Garden Restaurant - Dim Sum Lunch.jpeg');
   const bad = createScriptDriveStore({ url: 'x', secret: 'no', folders: { Expenses: 'E' }, fetchImpl: async () => ({ status: 200, text: async () => '{"ok":false,"error":"unauthorized"}' }) });
   await assert.rejects(() => bad.upload('Expenses', 'n', [{ base64: 'A', mimeType: 'image/png' }]), /unauthorized/);
+});
+
+test('직원이 보낸 영수증 원본을 승인 카드 바로 위에 승인자에게 보냄 (정정 후 카드엔 생략, "대기"엔 다시)', async () => {
+  const h = harness(() => CFF, { forward: true });
+  await h.send({ ...IMG, text: '' });
+  const toAcct = h.sent.filter((x) => x.to === ACCT);
+  assert.equal(toAcct[0].kind, 'image');
+  assert.match(toAcct[0].caption, /원본 — 한상훈 매니져님/);
+  assert.equal(toAcct[1].kind, 'buttons');
+  assert.equal(h.sent.filter((x) => x.kind === 'upload').length, 1);
+  // 올린 직원이 정정 → 새 카드, 원본은 다시 안 보냄
+  await h.send({ type: 'text', text: '총액 1080' });
+  assert.equal(h.sent.filter((x) => x.to === ACCT && x.kind === 'image').length, 1);
+  // 승인자가 "대기" → 원본 다시 (업로드는 재사용)
+  await h.send({ type: 'text', text: '대기' }, ACCT);
+  assert.equal(h.sent.filter((x) => x.to === ACCT && x.kind === 'image').length, 2);
+  assert.equal(h.sent.filter((x) => x.kind === 'upload').length, 1);
+});
+
+test('승인자가 직접 올린 영수증은 원본을 다시 보내지 않음, PDF는 문서로 보냄', async () => {
+  const h = harness(() => CFF, { forward: true });
+  await h.send({ ...IMG }, ACCT);
+  assert.equal(h.sent.filter((x) => x.kind === 'image' || x.kind === 'upload').length, 0);
+  const h2 = harness(() => CFF, { forward: true });
+  await h2.send({ type: 'document', mediaId: 'pdf1', mimeType: 'application/pdf' });
+  assert.ok(h2.sent.some((x) => x.to === ACCT && x.kind === 'document'));
 });

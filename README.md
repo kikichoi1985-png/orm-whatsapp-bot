@@ -127,3 +127,10 @@ npm start           # .env 값이 환경변수로 있어야 함
 | `src/extract.js` | Claude 판독 프롬프트와 스키마 |
 | `src/whatsapp.js` | Cloud API (전송, 미디어, 웹훅 파싱, 서명 검증) |
 | `src/sheets.js` | 장부 저장소 |
+
+## 은행 statement 대조 (Bank Statement 탭)
+- 회계 담당(Staff 탭 역할 '회계')이 HSBC 월별 statement PDF를 비서에게 보내면 동작합니다. 여러 달을 함께 보내도 됩니다.
+- 순서: PDF 읽기 → 은행 합계·건수로 검증 → 시트 마지막 행 이후 거래만 골라 → 장부(Expenses/Food/Drink)·Labour Cost·Patty Cash·Investment Summary(회차별 지급 내역)와 대조 → Bank Statement 탭에 행을 끼워 넣어 A~K 기록 → 확인할 줄만 답장.
+- 일치 기준: 금액(여러 건이면 합계) 정확히 일치 + 받는 사람(계좌·이름·은행 메모의 인보이스 번호) 일치 + 지급일이 가까움. 근거가 약하면 K열에 "확인 필요: 사유".
+- statement가 시트 마지막 날짜보다 뒤부터 시작하면(중간 달 누락) 아무것도 쓰지 않고 이전 달 statement를 요청합니다. 마지막으로 정리한 statement 날짜는 Config 탭 BANK_STATEMENT_LAST에 기록됩니다.
+- 코드: src/bankpdf.js(PDF 읽기), src/bankmatch.js(대조 규칙), src/bankbook.js(시트 행 계획), src/bankflow.js(전체 흐름).
