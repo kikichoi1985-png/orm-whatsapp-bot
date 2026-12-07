@@ -586,3 +586,16 @@ test('승인자가 직접 올린 영수증은 원본을 다시 보내지 않음,
   await h2.send({ type: 'document', mediaId: 'pdf1', mimeType: 'application/pdf' });
   assert.ok(h2.sent.some((x) => x.to === ACCT && x.kind === 'document'));
 });
+
+test('24시간 창이 닫힌 승인자에게 영수증이 여러 건 와도 알림 템플릿은 한 번만, 답하면 밀린 카드 전부', async () => {
+  const h = harness(() => CFF, { failWindow: true });
+  await h.send({ ...IMG, mediaId: 'a1' });
+  await h.send({ ...IMG, mediaId: 'a2', text: '두번째' });
+  await h.send({ ...IMG, mediaId: 'a3' });
+  h.bot.handleStatus({ status: 'failed', recipient_id: ACCT, errors: [{ code: 131047 }] });
+  h.bot.handleStatus({ status: 'failed', recipient_id: ACCT, errors: [{ code: 131047 }] });
+  assert.equal(h.sent.filter((x) => x.to === ACCT && x.kind === 'template').length, 1);
+  h.openWindow();
+  await h.send({ type: 'text', text: '대기' }, ACCT);
+  assert.equal(h.sent.filter((x) => x.to === ACCT && x.kind === 'buttons').length, 3);
+});
