@@ -64,6 +64,16 @@ export function createBot({
   const queues = new Map();
   const prepaidHint = new Map();
   const needsNotify = new Set(); // 24시간 창이 닫혀 카드를 못 받은 승인자
+  const pingedAt = new Map();     // 승인자 → 알림 템플릿 보낸 시각 (답이 올 때까지 다시 안 보냄)
+  /** 24시간 창이 닫힌 승인자에게 알림 템플릿은 한 번만. 승인자가 답하면 초기화, 하루가 지나면 한 번 더 */
+  function pingApprover(phone) {
+    needsNotify.add(phone);
+    if (!approvalTemplate) return;
+    const last = pingedAt.get(phone);
+    if (last && Date.now() - last < 24 * 3600e3) return;
+    pingedAt.set(phone, Date.now());
+    wa.sendTemplate(phone, approvalTemplate, templateLang).catch((x) => log.error?.('템플릿 발송 실패', x.message));
+  }
 
   // ---------- 사람·설정 ----------
   async function people() {
@@ -328,8 +338,7 @@ export function createBot({
   async function toApprover(phone, fn) {
     try { await fn(); return true; } catch (e) {
       if (e.code === 131047 || /re-?engagement|24 hours|outside.*window/i.test(e.message)) {
-        needsNotify.add(phone);
-        if (approvalTemplate) await wa.sendTemplate(phone, approvalTemplate, templateLang).catch((x) => log.error?.('템플릿 발송 실패', x.message));
+        pingApprover(phone);
         return false;
       }
       throw e;
@@ -377,6 +386,7 @@ export function createBot({
     let delivered = 0;
     for (const a of approverList) {
       focus.set(a, d.id);
+      if (needsNotify.has(a)) { pingApprover(a); continue; } // 창이 닫혀 있으면 카드는 승인자가 답할 때 한꺼번에
       if (await toApprover(a, async () => { await sendOriginal(d, a, forceOriginal); await wa.sendButtons(a, body(d, true), buttons); })) delivered++;
     }
     return delivered;
@@ -793,7 +803,7 @@ export function createBot({
     wa.markRead(msg.id);
     try {
       if (isApprover && needsNotify.has(msg.from)) { // 24시간 창이 다시 열림 → 밀린 카드 전달
-        needsNotify.delete(msg.from);
+        needsNotify.delete(msg.from); pingedAt.delete(msg.from);
         await resendPending(msg.from);
         if (!msg.mediaId && !msg.replyId && !isPaidText(msg.text)) return;
       }
@@ -855,8 +865,7 @@ export function createBot({
   function handleStatus(s) {
     if (s?.status !== 'failed') return;
     if ((s.errors || []).some((e) => Number(e.code) === 131047)) {
-      needsNotify.add(String(s.recipient_id));
-      if (approvalTemplate) wa.sendTemplate(String(s.recipient_id), approvalTemplate, templateLang).catch(() => {});
+      pingApprover(String(s.recipient_id));
     }
   }
 
