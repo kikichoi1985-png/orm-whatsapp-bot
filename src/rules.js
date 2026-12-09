@@ -303,6 +303,8 @@ export function paymentLabel({ manual, prepaid, method = '', last4 = '', cardTyp
   const map = cardLabels(cfg.CARD_LABELS === undefined ? DEFAULT_CARD_LABELS : cfg.CARD_LABELS);
   const four = String(last4 || '').replace(/\D/g, '').slice(-4);
   if (four && map[four]) return { label: map[four], why: `카드 끝자리 ${four}` };
+  // 카드 끝번호가 보이는데 법인카드 목록에 없으면 개인 카드일 가능성이 큼 → 묻는다 (DEBIT/CREDIT 표시만 보고 법카로 정하지 않음)
+  if (four && Object.keys(map).length) return { label: '', why: `법인카드 아님 (끝번호 ${four})`, unknown: true, foreign: four };
   const isCard = CARD_RE.test(method) || !!four || /debit|credit/i.test(cardType);
   if (!isCard) return { label: '', why: '' };
   if (/debit|체크/i.test(cardType) || /debit|체크/i.test(method)) return { label: PAY_DEBIT, why: '체크카드 표시' };

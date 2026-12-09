@@ -147,6 +147,7 @@ test('법인카드 결제 표기: 끝자리 → Config, 체크/신용 표시, �
   assert.equal(paymentLabel({ method: 'VISA', last4: '1709' }, cfg).label, PAY_DEBIT);
   assert.equal(paymentLabel({ method: 'VISA', last4: '1851' }, {}).label, PAY_CREDIT);
   assert.equal(paymentLabel({ method: 'VISA DEBIT' }, cfg).label, PAY_DEBIT);
+  assert.equal(paymentLabel({ method: 'Mastercard Debit', last4: '7523', cardType: 'debit' }, cfg).foreign, '7523');
   assert.equal(paymentLabel({ method: '카드' }, cfg).unknown, true);
   assert.equal(paymentLabel({ method: '카드' }, { PAYMENT_CARD_DEFAULT: PAY_DEBIT }).label, PAY_DEBIT);
   assert.equal(paymentLabel({ method: '현금' }, cfg).label, '');

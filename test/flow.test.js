@@ -651,3 +651,19 @@ test('[개인 돈 (선지불)] 버튼 → 선지불 REF, 현금 영수증도 물
   await h3.send({ type: 'text', text: '현금' });
   assert.doesNotMatch(h3.lastTo(ACCT, 'buttons').body, /결제:/);
 });
+
+test('영수증의 카드 끝번호가 법인카드가 아니면(개인 카드) DEBIT 표시가 있어도 법카로 정하지 않고 직원에게 물음', async () => {
+  const RCPT = { ...CFF, doc_type: 'receipt', receipt_no: 'R-9', payment_method: 'Mastercard Debit', card_last4: '7523', card_type: 'debit' };
+  const h = harness(() => RCPT, { autoPay: false });
+  await h.send({ ...IMG });
+  const ask = h.lastTo(STAFF, 'buttons');
+  assert.match(ask.body, /끝번호 7523\)는 법인카드가 아니에요/);
+  assert.equal(ask.buttons[0].title, '개인 돈 (선지불)');
+  await h.send({ type: 'interactive', replyId: ask.buttons[0].id });
+  const card = h.lastTo(ACCT, 'buttons');
+  assert.match(card.body, /선지불, 추후 입금 해야함/);
+  assert.doesNotMatch(card.body, /POS MDC/);
+  await h.send({ type: 'interactive', replyId: card.buttons[0].id }, ACCT);
+  const row = h.tabs.Purchase_Food.at(-1);
+  assert.equal(row[9], ''); assert.equal(row[10], '');
+});

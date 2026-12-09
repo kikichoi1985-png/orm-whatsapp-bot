@@ -332,7 +332,7 @@ export function createBot({
       d.purpose ? `🎯 목적: ${d.purpose}` : null,
       `💰 금액: ${moneyLine(d)}`,
       d.prepaid ? `💳 REF: ${prepaidRef(d.name, d.refTpl)}` : null,
-      d.pay?.label ? `💳 결제: ${d.pay.label}${d.cardLast4 ? ` (${String(d.cardLast4).slice(-4)})` : ''} → 장부 지급일 ${d.date || '-'}` : (d.pay?.unknown ? '💳 결제: 카드 (법카 종류 모름 — "결제 체크카드" 또는 "결제 신용카드"로 답장)' : null),
+      d.prepaid ? null : d.pay?.label ? `💳 결제: ${d.pay.label}${d.cardLast4 ? ` (${String(d.cardLast4).slice(-4)})` : ''} → 장부 지급일 ${d.date || '-'}` : (d.pay?.unknown ? `💳 결제: ${d.pay.foreign ? `법인카드 아님 (끝번호 ${d.pay.foreign}) — 개인 돈이면 "선지불", ` : '카드 (법카 종류 모름 — '}"결제 체크카드"·"결제 신용카드"로 답장${d.pay.foreign ? '' : ')'}` : null),
       '',
       '고칠 내용은 답장으로 보내세요 (예: "분류 Drink", "총액 1200", "결제 신용카드").',
     ].filter((x) => x !== null).join('\n');
@@ -400,9 +400,11 @@ export function createBot({
   // ---------- 결제 수단 확인 (법카 끝번호가 안 보일 때 올린 직원에게) ----------
   async function askPayment(d) {
     d.state = 'askpay'; d.payAskedAt = Date.now();
+    const foreign = d.pay?.foreign;
+    const btns = [{ id: `pay:${d.id}:debit`, title: '법인 체크카드' }, { id: `pay:${d.id}:credit`, title: '법인 신용카드' }, { id: `pay:${d.id}:prepaid`, title: '개인 돈 (선지불)' }];
     await wa.sendButtons(d.phone,
-      `💳 ${d.vendor || '영수증'} ${moneyLine(d).split('\n')[0]}\n어떻게 결제했나요? 아래에서 하나만 눌러 주세요.\n(패티캐시 현금이면 "현금", 모르면 "모름"이라고 답장)`,
-      [{ id: `pay:${d.id}:debit`, title: '법인 체크카드' }, { id: `pay:${d.id}:credit`, title: '법인 신용카드' }, { id: `pay:${d.id}:prepaid`, title: '개인 돈 (선지불)' }]);
+      `💳 ${d.vendor || '영수증'} ${moneyLine(d).split('\n')[0]}\n${foreign ? `영수증의 카드(끝번호 ${foreign})는 법인카드가 아니에요. ` : ''}어떻게 결제했나요? 아래에서 하나만 눌러 주세요.\n(패티캐시 현금이면 "현금", 모르면 "모름"이라고 답장)`,
+      foreign ? [btns[2], btns[0], btns[1]] : btns);
     persist();
   }
   async function applyPayAnswer(d, ans) {
@@ -552,7 +554,7 @@ export function createBot({
     if (h != null) d.hkdManual = h;
     const cat = /분류|시트/.test(text) && CAT_WORDS.find(([re]) => re.test(text));
     if (cat) { d.manualCategory = cat[1]; }
-    if (isPrepaidText(text) && !fromApprover) d.prepaid = true;
+    if (isPrepaidText(text)) { d.prepaid = true; d.payManual = ''; } // 승인자가 "선지불"로 답해도 개인 돈 처리
     const to = fromApprover ? (d._approverPhone || d.phone) : d.phone;
     await wa.sendText(to, '반영해서 다시 확인하는 중이에요…').catch(() => {});
     await runExtraction(d);
@@ -596,7 +598,7 @@ export function createBot({
       }
       const tab = CATEGORIES[d.category];
       const no = nextNo(d.category, await sheets.columnA(tab), year);
-      const row = [no, fileLabel, ledgerReceiptNo(d.receiptNo) || fallbackReceiptNo(no, d.category, year), ymdNumber(d.date), ledgerVendor(d), d.currency, ledgerDesc(d), d.amount, d.hkd, d.pay?.label ? ymdNumber(d.date) : '', d.pay?.label || '', ref];
+      const row = [no, fileLabel, ledgerReceiptNo(d.receiptNo) || fallbackReceiptNo(no, d.category, year), ymdNumber(d.date), ledgerVendor(d), d.currency, ledgerDesc(d), d.amount, d.hkd, !d.prepaid && d.pay?.label ? ymdNumber(d.date) : '', (!d.prepaid && d.pay?.label) || '', ref];
       const rowNumber = await sheets.insertLedgerRow(tab, row);
       return { tab, no, rowNumber, revised: false };
     });
