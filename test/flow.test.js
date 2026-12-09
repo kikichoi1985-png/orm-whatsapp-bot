@@ -9,7 +9,7 @@ import { CATEGORIES } from '../src/rules.js';
 const STAFF = '85291110000';   // 한상훈 매니져님 (직원)
 const ACCT = '85292220000';    // 고성찬 (회계)
 
-function harness(extractImpl, { approvers = true, fxImpl, failWindow = false, ledgerSeed = {}, batchMs = 0, drive = null, forward = false } = {}) {
+function harness(extractImpl, { approvers = true, fxImpl, failWindow = false, ledgerSeed = {}, batchMs = 0, drive = null, forward = false, autoPay = true } = {}) {
   const sent = [];
   const tabs = Object.fromEntries(Object.values(CATEGORIES).map((t) => [t, [['No.'], ...(ledgerSeed[t] || [])]]));
   const log = [];
@@ -56,7 +56,9 @@ function harness(extractImpl, { approvers = true, fxImpl, failWindow = false, le
   };
   const fx = { cnyToHkd: fxImpl || (async () => ({ rate: 1.10238, source: '네이버 매매기준율 테스트' })) };
   const calls = [];
-  const extract = async (args) => { calls.push(args); return extractImpl(args, calls.length); };
+  // 기존 시나리오는 결제 수단 질문 없이 진행 (결제 수단을 따로 다루는 테스트는 autoPay:false)
+  const withPay = (o) => (o && typeof o === 'object' && o.payment_method === undefined ? { ...o, payment_method: 'FPS 이체', ...(Array.isArray(o.receipts) ? { receipts: o.receipts.map((r) => ({ payment_method: 'FPS 이체', ...r })) } : {}) } : o);
+  const extract = async (args) => { calls.push(args); const o = await extractImpl(args, calls.length); return autoPay ? withPay(o) : o; };
   const bot = createBot({ wa, extract, sheets, fx, drive, approvalTemplate: 'approval_ping', log: { warn() {}, error() {} }, batchMs });
   let n = 0;
   const send = (m, from = STAFF) => bot.handle({ id: 'm' + (++n), from, name: 'wa-profile', type: 'text', ...m });
@@ -598,4 +600,54 @@ test('24시간 창이 닫힌 승인자에게 영수증이 여러 건 와도 알�
   h.openWindow();
   await h.send({ type: 'text', text: '대기' }, ACCT);
   assert.equal(h.sent.filter((x) => x.to === ACCT && x.kind === 'buttons').length, 3);
+});
+
+test('법인 체크카드 영수증 → 장부 J열 지급일·K열 POS MDC (법인 체크카드), 승인자가 "결제 신용카드"로 바꾸면 그대로', async () => {
+  const h = harness(() => ({ ...CFF, payment_method: 'VISA', card_last4: '8330' }));
+  await h.send({ ...IMG });
+  const card = h.lastTo(ACCT, 'buttons');
+  assert.match(card.body, /결제: POS MDC \(법인 체크카드\) \(8330\) → 장부 지급일 2026-10-20/);
+  await h.send({ type: 'text', text: '결제 신용카드' }, ACCT);
+  const card2 = h.lastTo(ACCT, 'buttons');
+  assert.match(card2.body, /결제: Business Credit Card/);
+  await h.send({ type: 'interactive', replyId: card2.buttons[0].id }, ACCT);
+  const row = h.tabs.Purchase_Food.at(-1);
+  assert.equal(row[9], 20261020);
+  assert.equal(row[10], 'Business Credit Card');
+});
+
+test('영수증에 카드 끝번호가 없으면 올린 직원에게 버튼 3개(체크·신용·선지불)로 묻고, 고른 대로 승인 카드·장부 J/K열', async () => {
+  const RCPT = { ...CFF, doc_type: 'receipt', receipt_no: 'R-1', payment_method: '' };
+  const h = harness(() => RCPT, { autoPay: false });
+  await h.send({ ...IMG });
+  const ask = h.lastTo(STAFF, 'buttons');
+  assert.match(ask.body, /어떻게 결제했나요/);
+  assert.deepEqual(ask.buttons.map((b) => b.title), ['법인 체크카드', '법인 신용카드', '개인 돈 (선지불)']);
+  assert.equal(h.sent.filter((x) => x.to === ACCT && x.kind === 'buttons').length, 0, '답하기 전엔 승인 카드 안 감');
+  await h.send({ type: 'interactive', replyId: ask.buttons[0].id });
+  const pick = h.lastTo(STAFF, 'buttons');
+  assert.deepEqual(pick.buttons.map((b) => b.title), ['체크 1709', '체크 8330']);
+  await h.send({ type: 'interactive', replyId: pick.buttons[1].id });
+  const card = h.lastTo(ACCT, 'buttons');
+  assert.match(card.body, /결제: POS MDC \(법인 체크카드\) \(8330\)/);
+  await h.send({ type: 'interactive', replyId: card.buttons[0].id }, ACCT);
+  const row = h.tabs.Purchase_Food.at(-1);
+  assert.equal(row[9], 20261020); assert.equal(row[10], 'POS MDC (법인 체크카드)');
+});
+
+test('[개인 돈 (선지불)] 버튼 → 선지불 REF, 현금 영수증도 물어봄, 캡션에 "선지불"이면 묻지 않음', async () => {
+  const RCPT = { ...CFF, doc_type: 'receipt', receipt_no: 'R-2', payment_method: '현금' };
+  const h = harness(() => RCPT, { autoPay: false });
+  await h.send({ ...IMG });
+  const ask = h.lastTo(STAFF, 'buttons');
+  await h.send({ type: 'interactive', replyId: ask.buttons[2].id });
+  assert.ok(h.sent.some((x) => x.to === STAFF && /\[입금완료\] 버튼/.test(x.body || '')));
+  assert.match(h.lastTo(ACCT, 'buttons').body, /선지불, 추후 입금 해야함/);
+  const h2 = harness(() => ({ ...RCPT, receipt_no: 'R-3' }), { autoPay: false });
+  await h2.send({ ...IMG, text: '선지불' });
+  assert.ok(!h2.sent.some((x) => x.to === STAFF && /어떻게 결제했나요/.test(x.body || '')));
+  const h3 = harness(() => ({ ...RCPT, receipt_no: 'R-4' }), { autoPay: false });
+  await h3.send({ ...IMG });
+  await h3.send({ type: 'text', text: '현금' });
+  assert.doesNotMatch(h3.lastTo(ACCT, 'buttons').body, /결제:/);
 });

@@ -32,6 +32,8 @@ const TAB_DEFAULTS = {
     ['REF_PREPAID', '{name} 선지불, 추후 입금 해야함', '선지불 영수증 저장 시 REF (D11)'],
     ['REF_PAID', '{name} 대표 선지불, 추후 입금완료', '입금완료 반영 시 REF (D11)'],
     ['PAYMENT_ACCOUNT_DEFAULT', '', '입금완료 반영 시 장부 K열(사용된 계좌)에 넣을 기본 계좌. 비워 두면 K열은 그대로'],
+    ['CARD_LABELS', '8330=POS MDC (법인 체크카드), 1709=POS MDC (법인 체크카드), 1851=Business Credit Card, 4866=Business Credit Card', '법인카드 끝 4자리 = 장부 K열 표기. 영수증에 이 끝자리가 보이면 J열(지급일)=영수증 날짜, K열=이 표기로 저장'],
+    ['PAYMENT_CARD_DEFAULT', '', '카드 결제인데 어느 카드인지 모를 때 K열 표기. 비워 두면 승인 카드에서 물어봄'],
     ['BANK_STATEMENT_LAST', '', '마지막으로 Bank Statement 탭에 정리한 은행 statement 날짜 (비서가 자동 기록)'],
   ],
   [PATTY_TAB]: [PATTY_HEADERS],

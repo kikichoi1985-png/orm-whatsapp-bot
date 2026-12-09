@@ -138,3 +138,22 @@ test('네이버 증권 JSON 환율: 결과 배열에서 날짜·종가를 읽고
   assert.ok(Math.abs(r.rate - 193.21 / 176.5) < 1e-9);
   assert.match(r.source, /네이버 증권 모바일/);
 });
+
+test('법인카드 결제 표기: 끝자리 → Config, 체크/신용 표시, 선지불은 비움, 승인자 지정 우선', async () => {
+  const { paymentLabel, paymentOverride, PAY_DEBIT, PAY_CREDIT } = await import('../src/rules.js');
+  const cfg = { CARD_LABELS: '8330=POS MDC (법인 체크카드), 1709=POS MDC (법인 체크카드), 1851=Business Credit Card, 4866=Business Credit Card' };
+  assert.equal(paymentLabel({ method: 'VISA', last4: '****8330' }, cfg).label, PAY_DEBIT);
+  assert.equal(paymentLabel({ method: 'Mastercard', last4: '4866' }, cfg).label, PAY_CREDIT);
+  assert.equal(paymentLabel({ method: 'VISA', last4: '1709' }, cfg).label, PAY_DEBIT);
+  assert.equal(paymentLabel({ method: 'VISA', last4: '1851' }, {}).label, PAY_CREDIT);
+  assert.equal(paymentLabel({ method: 'VISA DEBIT' }, cfg).label, PAY_DEBIT);
+  assert.equal(paymentLabel({ method: '카드' }, cfg).unknown, true);
+  assert.equal(paymentLabel({ method: '카드' }, { PAYMENT_CARD_DEFAULT: PAY_DEBIT }).label, PAY_DEBIT);
+  assert.equal(paymentLabel({ method: '현금' }, cfg).label, '');
+  assert.equal(paymentLabel({ method: 'VISA', last4: '8330', prepaid: true }, cfg).label, '');
+  assert.equal(paymentLabel({ manual: PAY_CREDIT, method: '현금' }, cfg).label, PAY_CREDIT);
+  assert.equal(paymentOverride('결제 체크카드'), PAY_DEBIT);
+  assert.equal(paymentOverride('결제 신용카드'), PAY_CREDIT);
+  assert.equal(paymentOverride('결제 없음'), '');
+  assert.equal(paymentOverride('총액 1200'), null);
+});

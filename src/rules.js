@@ -268,3 +268,70 @@ export function driveFileName({ year, category, no, vendor, desc, receiptNo = ''
   if (rn) parts.push(`#${rn}`);
   return parts.join(' ').slice(0, 180);
 }
+
+// ---- 법인카드 결제 표기 (장부 J 지급일 · K 사용된 계좌) ----
+export const PAY_DEBIT = 'POS MDC (법인 체크카드)';
+export const PAY_CREDIT = 'Business Credit Card';
+export const DEFAULT_CARD_LABELS = '8330=POS MDC (법인 체크카드), 1709=POS MDC (법인 체크카드), 1851=Business Credit Card, 4866=Business Credit Card';
+/** Config CARD_LABELS "8330=POS MDC (법인 체크카드), 1709=Business Credit Card" → {'8330': '...'} */
+export function cardLabels(text) {
+  const out = {};
+  for (const part of String(text || '').split(/[,;\n]/)) {
+    const m = part.match(/(\d{4})\s*[=:]\s*(.+)/);
+    if (m) out[m[1]] = m[2].trim();
+  }
+  return out;
+}
+const CARD_RE = /card|카드|visa|master|amex|unionpay|銀聯|银联|debit|credit|eps|apple\s*pay|google\s*pay|信用卡|信用咭|咭/i;
+/** 승인자 답장 "결제 체크카드 / 결제 신용카드 / 결제 없음" → 표기 ('' = 비움), 해당 없으면 null */
+export function paymentOverride(text) {
+  const m = String(text || '').match(/^\s*(?:결제|지급|payment)\s*[:：]?\s*(.+)$/i);
+  if (!m) return null;
+  const v = m[1].trim();
+  if (/체크|debit|pos|mdc/i.test(v)) return PAY_DEBIT;
+  if (/신용|credit|크레딧/i.test(v)) return PAY_CREDIT;
+  if (/없음|현금|cash|개인|비움|이체|송금|none/i.test(v)) return '';
+  return null;
+}
+/**
+ * 법인카드로 결제한 영수증이면 장부 K열 표기를, 아니면 ''.
+ * 순서: 승인자 지정 → 선지불(개인 돈)이면 없음 → 카드 끝 4자리(Config CARD_LABELS) → 체크/신용 표시 → Config PAYMENT_CARD_DEFAULT
+ */
+export function paymentLabel({ manual, prepaid, method = '', last4 = '', cardType = '' }, cfg = {}) {
+  if (manual !== undefined && manual !== null) return { label: manual, why: '담당자 지정' };
+  if (prepaid) return { label: '', why: '선지불(개인 결제)' };
+  const map = cardLabels(cfg.CARD_LABELS === undefined ? DEFAULT_CARD_LABELS : cfg.CARD_LABELS);
+  const four = String(last4 || '').replace(/\D/g, '').slice(-4);
+  if (four && map[four]) return { label: map[four], why: `카드 끝자리 ${four}` };
+  const isCard = CARD_RE.test(method) || !!four || /debit|credit/i.test(cardType);
+  if (!isCard) return { label: '', why: '' };
+  if (/debit|체크/i.test(cardType) || /debit|체크/i.test(method)) return { label: PAY_DEBIT, why: '체크카드 표시' };
+  if (/credit|신용/i.test(cardType) || /credit|신용/i.test(method)) return { label: PAY_CREDIT, why: '신용카드 표시' };
+  const def = String(cfg.PAYMENT_CARD_DEFAULT || '').trim();
+  return def ? { label: def, why: '카드 결제 (기본값)' } : { label: '', why: '카드 결제 — 어느 카드인지 모름', unknown: true };
+}
+
+/** 직원 답장·캡션의 결제 수단 말 → {kind:'card'|'prepaid'|'cash'|'skip', label} | null */
+export function payFromWords(text, cfg = {}) {
+  const t = String(text || '').trim();
+  if (!t) return null;
+  const map = cardLabels(cfg.CARD_LABELS === undefined ? DEFAULT_CARD_LABELS : cfg.CARD_LABELS);
+  const four = (t.match(/\b(\d{4})\b/) || [])[1];
+  if (four && map[four]) return { kind: 'card', label: map[four] };
+  if (/체크|debit|pos\s*mdc/i.test(t)) return { kind: 'card', label: PAY_DEBIT };
+  if (/신용|credit|크레딧/i.test(t)) return { kind: 'card', label: PAY_CREDIT };
+  if (/선\s*지[불급]|개인\s*(카드|돈)|내\s*(카드|돈)/.test(t)) return { kind: 'prepaid', label: '' };
+  if (/현금|패티|petty|patty|cash/i.test(t)) return { kind: 'cash', label: '' };
+  if (/모르|몰라|모름/.test(t)) return { kind: 'skip', label: null };
+  if (/법카|법인\s*카드|회사\s*카드/.test(t)) return { kind: 'card', label: null }; // 법카인데 어느 카드인지 모름
+  return null;
+}
+/** 직원에게 결제 수단을 물어봐야 하나: 영수증인데 법카인지 알 수 없을 때 (인보이스는 나중에 이체로 내므로 묻지 않음) */
+export function needsPayAsk(d) {
+  if (d.kind === 'patty' || d.payAsked || d.prepaid || (d.payManual !== undefined && d.payManual !== null)) return false;
+  if (d.pay?.label) return false;
+  if (d.pay?.unknown) return true;
+  if (!['receipt', undefined, ''].includes(d.docType)) return false;
+  // 현금·전자결제도 개인 돈일 수 있으니 묻는다. 이체·수표는 회사 계좌에서 나가므로 묻지 않음
+  return !/이체|transfer|fps|cheque|수표|bank\s*in/i.test(d.payMethod || '');
+}

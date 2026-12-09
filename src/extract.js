@@ -21,7 +21,9 @@ const TOOL = {
       receipt_no: { type: 'string', description: '영수증/인보이스 번호, 없으면 빈 문자열' },
       currency: { type: 'string', description: 'ISO 코드. ¥/元/RMB=CNY, 홍콩 영수증의 $/HK$=HKD' },
       total: { type: 'number', description: '최종 결제 총액' },
-      payment_method: { type: 'string', description: '현금/카드/이체/Alipay 등, 모르면 빈 문자열' },
+      payment_method: { type: 'string', description: '현금/카드/이체/Alipay 등, 모르면 빈 문자열. 카드면 브랜드도(예: VISA DEBIT, Mastercard Credit)' },
+      card_last4: { type: 'string', description: '영수증·카드 전표·결제 문자에 찍힌 카드번호 끝 4자리(예: ****8330 → 8330). 없으면 빈 문자열 — 추측 금지' },
+      card_type: { type: 'string', enum: ['debit', 'credit', ''], description: '전표에 DEBIT/CREDIT/체크/신용이 보이면 그 값, 안 보이면 빈 문자열' },
       items: {
         type: 'array',
         items: {
@@ -44,7 +46,7 @@ const TOOL = {
           type: 'object',
           properties: {
             doc_type: { type: 'string' }, date: { type: 'string' }, vendor: { type: 'string' }, vendor_en: { type: 'string' }, description_en: { type: 'string' }, receipt_no: { type: 'string' },
-            currency: { type: 'string' }, total: { type: 'number' }, payment_method: { type: 'string' }, purpose: { type: 'string' },
+            currency: { type: 'string' }, total: { type: 'number' }, payment_method: { type: 'string' }, card_last4: { type: 'string' }, card_type: { type: 'string' }, purpose: { type: 'string' },
             items: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, qty: { type: 'string' }, amount: { type: 'number' }, category: { type: 'string', enum: ['Food', 'Drink', 'Meal', 'Other', 'Unclear'] } }, required: ['name', 'category'] } },
             notes: { type: 'string' },
             handwritten: { type: 'string' },

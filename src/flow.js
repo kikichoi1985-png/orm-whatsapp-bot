@@ -5,7 +5,7 @@ import {
   CATEGORIES, classify, toHKD, isPrepaidText, isPaidText, prepaidRef, paidRef, prepaidNameFromRef, findPrepaidRow,
   detailsText, fmtMoney, round2, ymdNumber, nextNo, fallbackReceiptNo, findDuplicate, findPaidRow, normalizeNo, sameDocNo, hkdOverride,
   hkYear, hkStamp, hkDateNumber, fmtYmd, DEFAULT_REF, PATTY_TAB, PATTY_DEFAULT_DESC, remarkFromText,
-  ledgerReceiptNo, driveFileName,
+  ledgerReceiptNo, driveFileName, paymentLabel, paymentOverride, payFromWords, needsPayAsk, cardLabels, DEFAULT_CARD_LABELS, PAY_DEBIT, PAY_CREDIT,
 } from './rules.js';
 import { SUPPORTED_MIME } from './extract.js';
 import { isBankStatement, runBankStatements } from './bankflow.js';
@@ -23,7 +23,8 @@ export const isCancelText = (t) => {
   return n.length === 2 && choseong(n[0]) === 14 && [9, 10].includes(choseong(n[1]));
 };
 const UNSUPPORTED_TEXT = '사진, PDF, 글자 메시지만 처리할 수 있어요. 음성 메시지는 아직 지원하지 않아요.';
-const TTL = { asking: 3 * 864e5, notdoc: 3 * 864e5, pending: 14 * 864e5 };
+const TTL = { asking: 3 * 864e5, notdoc: 3 * 864e5, askpay: 3 * 864e5, pending: 14 * 864e5 };
+const PAY_ASK_WAIT = 2 * 3600e3; // 직원이 2시간 안에 결제 수단을 안 알려 주면 그냥 회계 담당에게
 const CAT_WORDS = [
   [/food|식재료|푸드|식품/i, 'Purchase_Food'],
   [/drink|음료|주류|드링크/i, 'Purchase_Drink'],
@@ -32,7 +33,7 @@ const CAT_WORDS = [
 
 const HELP_STAFF = [
   "O'rm 영수증 비서 사용법",
-  '1) 영수증·인보이스 사진이나 PDF를 보내 주세요. 개인 돈으로 냈으면 캡션에 "선지불"이라고 적어 주세요.',
+  '1) 영수증·인보이스 사진이나 PDF를 보내 주세요. 영수증에 카드 번호가 안 보이면 비서가 결제 방법을 물어봐요 — 버튼 하나만 눌러 주세요 (법인 체크카드 / 법인 신용카드 / 개인 돈).',
   '2) 비서가 읽은 내용을 회계 담당에게 보내고, 승인되면 장부에 저장돼요. 틀린 곳은 답장으로 알려 주세요 (예: "총액 1,200", "날짜 10/20").',
   '3) 선지불 건을 입금받았으면 "번호 입금완료"라고 보내 주세요 (예: "#20260404 입금완료" 또는 "INV-208431 입금완료").',
 ].join('\n');
@@ -201,7 +202,9 @@ export function createBot({
       date: out.date || '', vendor: out.vendor || '', vendorEn: String(out.vendor_en || '').trim(), descEn: String(out.description_en || '').trim(), receiptNo: String(out.receipt_no || '').replace(/^["'\s]+|["'\s]+$/g, ''), relatedNo: out.related_no || '',
       items, details: detailsText(items), currency: String(out.currency || 'HKD').trim().toUpperCase(),
       amount: Number(out.total) || 0, notes: out.notes || '', purpose: out.purpose || '',
+      payMethod: String(out.payment_method || ''), cardLast4: String(out.card_last4 || ''), cardType: String(out.card_type || ''),
     });
+    d.pay = paymentLabel({ manual: d.payManual, prepaid: d.prepaid, method: d.payMethod, last4: d.cardLast4, cardType: d.cardType }, cfg);
     const fxr = await rateFor(d, cfg);
     const conv = toHKD(d.amount, d.currency, fxr.rate);
     d.rate = conv.rate; d.hkd = d.hkdManual ?? conv.hkd; d.rateSource = d.hkdManual != null ? '담당자가 HKD 직접 입력' : fxr.source;
@@ -329,8 +332,9 @@ export function createBot({
       d.purpose ? `🎯 목적: ${d.purpose}` : null,
       `💰 금액: ${moneyLine(d)}`,
       d.prepaid ? `💳 REF: ${prepaidRef(d.name, d.refTpl)}` : null,
+      d.pay?.label ? `💳 결제: ${d.pay.label}${d.cardLast4 ? ` (${String(d.cardLast4).slice(-4)})` : ''} → 장부 지급일 ${d.date || '-'}` : (d.pay?.unknown ? '💳 결제: 카드 (법카 종류 모름 — "결제 체크카드" 또는 "결제 신용카드"로 답장)' : null),
       '',
-      '고칠 내용은 답장으로 보내세요 (예: "분류 Drink", "총액 1200").',
+      '고칠 내용은 답장으로 보내세요 (예: "분류 Drink", "총액 1200", "결제 신용카드").',
     ].filter((x) => x !== null).join('\n');
   }
 
@@ -393,6 +397,35 @@ export function createBot({
   }
 
   /** 판독 결과에 따라 다음 단계로 */
+  // ---------- 결제 수단 확인 (법카 끝번호가 안 보일 때 올린 직원에게) ----------
+  async function askPayment(d) {
+    d.state = 'askpay'; d.payAskedAt = Date.now();
+    await wa.sendButtons(d.phone,
+      `💳 ${d.vendor || '영수증'} ${moneyLine(d).split('\n')[0]}\n어떻게 결제했나요? 아래에서 하나만 눌러 주세요.\n(패티캐시 현금이면 "현금", 모르면 "모름"이라고 답장)`,
+      [{ id: `pay:${d.id}:debit`, title: '법인 체크카드' }, { id: `pay:${d.id}:credit`, title: '법인 신용카드' }, { id: `pay:${d.id}:prepaid`, title: '개인 돈 (선지불)' }]);
+    persist();
+  }
+  async function applyPayAnswer(d, ans) {
+    const cfg = await config();
+    if (ans.kind === 'prepaid') { d.prepaid = true; d.payManual = ''; }
+    else if (ans.kind === 'cash') d.payManual = '';
+    else if (ans.kind === 'card' && ans.label) { d.payManual = ans.label; if (ans.four) d.cardLast4 = ans.four; }
+    d.payAsked = true; d.state = 'pending';
+    d.pay = paymentLabel({ manual: d.payManual, prepaid: d.prepaid, method: d.payMethod, last4: d.cardLast4, cardType: d.cardType }, cfg);
+    if (ans.kind === 'card' && !ans.label) d.pay = { label: '', why: '법카 — 어느 카드인지 모름', unknown: true };
+    return route(d);
+  }
+  /** 2시간 넘게 답이 없으면 결제 수단 없이 회계 담당에게 */
+  function sweepAskPay() {
+    for (const d of drafts.values()) {
+      if (d.state === 'askpay' && Date.now() - (d.payAskedAt || 0) > PAY_ASK_WAIT) {
+        d.payAsked = true; d.state = 'pending';
+        route(d).catch((e) => log.warn?.('결제 수단 대기 넘김 실패', e.message));
+      }
+    }
+  }
+  const sweepTimer = setInterval(sweepAskPay, 10 * 60e3); sweepTimer.unref?.();
+
   async function route(d) {
     const { approvers: apprs } = await people();
     if (d.state === 'asking') {
@@ -426,6 +459,7 @@ export function createBot({
       await wa.sendButtons(d.phone, `${what} 같아요.\n${next}`, [{ id: `reg:${d.id}`, title: '등록' }, { id: `cancel:${d.id}`, title: '취소' }]);
       return persist();
     }
+    if (needsPayAsk(d)) return askPayment(d);
     d.v = (d.v || 0) + 1;
     const list = apprs.length ? apprs : [d.phone]; // 승인자 미지정이면 올린 사람이 직접 승인
     const delivered = await sendCard(d, list);
@@ -466,6 +500,11 @@ export function createBot({
       refTpl: cfg.REF_PREPAID || DEFAULT_REF.prepaid, createdAt: Date.now(), sourceMessageId: msg.id, state: 'reading',
     };
     prepaidHint.delete(msg.from);
+    { // 캡션에 결제 수단을 적었으면 (예: "법카 8330", "체크카드", "현금") 묻지 않음
+      const ans = payFromWords(d.message, cfg);
+      if (ans && ans.kind === 'card' && ans.label) { d.payManual = ans.label; d.payAsked = true; }
+      else if (ans && ans.kind === 'cash') { d.payManual = ''; d.payAsked = true; }
+    }
     drafts.set(d.id, d); latest.set(d.phone, d.id);
     await wa.sendText(d.phone, msgs.length > 1 ? `사진 ${msgs.length}장을 받았어요. 함께 읽는 중이에요…` : '받았어요. 읽는 중이에요…');
     await runExtraction(d);
@@ -502,6 +541,12 @@ export function createBot({
         await pattyExtraction(d, d.ai || {});
         return route(d);
       }
+    }
+    const pm = paymentOverride(text);
+    if (pm !== null) {
+      d.payManual = pm; d.cardLast4 = '';
+      d.pay = paymentLabel({ manual: pm }, {});
+      if (String(text).trim().split(/\n/).length === 1) return route(d); // 결제 방법만 바꾸면 다시 읽지 않음
     }
     const h = hkdOverride(text);
     if (h != null) d.hkdManual = h;
@@ -551,7 +596,7 @@ export function createBot({
       }
       const tab = CATEGORIES[d.category];
       const no = nextNo(d.category, await sheets.columnA(tab), year);
-      const row = [no, fileLabel, ledgerReceiptNo(d.receiptNo) || fallbackReceiptNo(no, d.category, year), ymdNumber(d.date), ledgerVendor(d), d.currency, ledgerDesc(d), d.amount, d.hkd, '', '', ref];
+      const row = [no, fileLabel, ledgerReceiptNo(d.receiptNo) || fallbackReceiptNo(no, d.category, year), ymdNumber(d.date), ledgerVendor(d), d.currency, ledgerDesc(d), d.amount, d.hkd, d.pay?.label ? ymdNumber(d.date) : '', d.pay?.label || '', ref];
       const rowNumber = await sheets.insertLedgerRow(tab, row);
       return { tab, no, rowNumber, revised: false };
     });
@@ -674,7 +719,7 @@ export function createBot({
     if (action === 'paid') return handlePaid({ ...msg, text: `${id} 입금완료`, paidNo: id }, who, isApprover);
     if (action === 'cancel' || action === 'reg') {
       const d = drafts.get(id);
-      if (!d || d.phone !== msg.from || !['asking', 'notdoc', 'pending'].includes(d.state)) return wa.sendText(msg.from, '이 건은 이미 처리됐거나 만료됐어요.');
+      if (!d || d.phone !== msg.from || !['asking', 'notdoc', 'askpay', 'pending'].includes(d.state)) return wa.sendText(msg.from, '이 건은 이미 처리됐거나 만료됐어요.');
       if (action === 'cancel') {
         const wasPending = d.state === 'pending';
         drafts.delete(d.id); media.delete(d.id); persist();
@@ -686,6 +731,27 @@ export function createBot({
       }
       d.forceReceipt = true;
       return correct(d, '등록', false);
+    }
+    if (action === 'pay') {
+      const d = drafts.get(id);
+      if (!d || d.phone !== msg.from || d.state !== 'askpay') return wa.sendText(msg.from, '이 건은 이미 처리됐거나 만료됐어요.');
+      const cfg = await config();
+      const map = cardLabels(cfg.CARD_LABELS === undefined ? DEFAULT_CARD_LABELS : cfg.CARD_LABELS);
+      if (v === 'debit' || v === 'credit') {
+        // 같은 종류 카드가 여러 장이면 뒷번호를 한 번 더 고르게
+        const want = v === 'debit' ? PAY_DEBIT : PAY_CREDIT;
+        const fours = Object.entries(map).filter(([, l]) => l === want).map(([f]) => f);
+        if (fours.length > 1) {
+          return wa.sendButtons(d.phone, `${v === 'debit' ? '법인 체크카드' : '법인 신용카드'} 뒷번호 4자리를 골라 주세요.`,
+            fours.slice(0, 3).map((f) => ({ id: `pay:${d.id}:${f}`, title: `${v === 'debit' ? '체크' : '신용'} ${f}` })));
+        }
+        return applyPayAnswer(d, { kind: 'card', label: want, four: fours[0] || '' });
+      }
+      const ans = map[v] ? { kind: 'card', label: map[v], four: v } : { kind: v };
+      if (ans.kind === 'prepaid') {
+        await wa.sendText(d.phone, '개인 돈(선지불)으로 접수했어요.\n회사에서 돈을 입금받으면 비서가 보낸 [입금완료] 버튼을 눌러 주세요.');
+      }
+      return applyPayAnswer(d, ans);
     }
     if (action === 'date') {
       const d = drafts.get(id);
@@ -771,6 +837,12 @@ export function createBot({
 
     // 내가 올린 건이 질문·확인 대기 중이면 그 건에 대한 답
     const mine = drafts.get(latest.get(msg.from));
+    if (mine && mine.state === 'askpay') {
+      if (isCancelText(t)) { drafts.delete(mine.id); media.delete(mine.id); persist(); return wa.sendText(msg.from, `${mine.id}를 취소했어요.`); }
+      const ans = payFromWords(t, await config());
+      if (ans) return applyPayAnswer(mine, ans);
+      return wa.sendText(msg.from, '결제 수단을 알려 주세요. 예: "체크카드", "신용카드", "8330", "선지불", "현금", "모름"');
+    }
     if (mine && ['asking', 'notdoc'].includes(mine.state)) {
       if (isCancelText(t)) { drafts.delete(mine.id); media.delete(mine.id); persist(); return wa.sendText(msg.from, `${mine.id}를 취소했어요.`); }
       if (mine.state === 'notdoc' && /^(등록|맞아|맞아요|yes)$/i.test(t)) mine.forceReceipt = true;
