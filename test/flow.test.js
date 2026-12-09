@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { createBot, isCancelText } from '../src/flow.js';
+import { createBot, isCancelText, isAckText } from '../src/flow.js';
 import { parseWebhook, verifySignature } from '../src/whatsapp.js';
 import { CATEGORIES } from '../src/rules.js';
 
@@ -641,7 +641,8 @@ test('[개인 돈 (선지불)] 버튼 → 선지불 REF, 현금 영수증도 물
   await h.send({ ...IMG });
   const ask = h.lastTo(STAFF, 'buttons');
   await h.send({ type: 'interactive', replyId: ask.buttons[2].id });
-  assert.ok(h.sent.some((x) => x.to === STAFF && /\[입금완료\] 버튼/.test(x.body || '')));
+  assert.match(h.lastTo(STAFF, 'buttons').body, /승인하면 \[입금완료\] 버튼을 보내 드려요/);
+  assert.ok(!h.sent.some((x) => x.to === STAFF && x.kind === 'text' && /선지불\)으로 접수/.test(x.body || '')));
   assert.match(h.lastTo(ACCT, 'buttons').body, /선지불, 추후 입금 해야함/);
   const h2 = harness(() => ({ ...RCPT, receipt_no: 'R-3' }), { autoPay: false });
   await h2.send({ ...IMG, text: '선지불' });
@@ -666,4 +667,15 @@ test('영수증의 카드 끝번호가 법인카드가 아니면(개인 카드) 
   await h.send({ type: 'interactive', replyId: card.buttons[0].id }, ACCT);
   const row = h.tabs.Purchase_Food.at(-1);
   assert.equal(row[9], ''); assert.equal(row[10], '');
+});
+
+test('"2개 맞네 땡큐" 같은 인사는 정정이 아님 (다시 읽지 않음), 진짜 정정은 그대로', async () => {
+  for (const t of ['2개 맞네 땡큐', '감사합니다', '확인했어요', 'ok', '네']) assert.equal(isAckText(t), true, t);
+  for (const t of ['총 4장인데 2장만 반영됐어요', '총액 1200', '날짜 10/20', '맞나요?', '아니에요 3장이에요']) assert.equal(isAckText(t), false, t);
+  const h = harness(() => CFF);
+  await h.send({ ...IMG });
+  const before = h.calls.length;
+  await h.send({ type: 'text', text: '2개 맞네 땡큐' });
+  assert.equal(h.calls.length, before);
+  assert.equal(h.lastTo(STAFF, 'text').body, '네 👍');
 });

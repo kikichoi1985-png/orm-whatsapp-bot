@@ -22,6 +22,13 @@ export const isCancelText = (t) => {
   if (/^(취[소쇼]|츼소|취서|ㅊㅅ|cancel|그만)/.test(n)) return true;
   return n.length === 2 && choseong(n[0]) === 14 && [9, 10].includes(choseong(n[1]));
 };
+/** 고칠 내용 없는 인사·확인 (예: "2개 맞네 땡큐", "확인했어요", "감사합니다") */
+export const isAckText = (t) => {
+  const x = String(t || '').trim();
+  if (!x || x.length > 25) return false;
+  if (/총액|금액|날짜|분류|업체|내역|품목|결제|선지불|영수증번호|HKD|아니|틀|잘못|바꿔|수정|빠졌|누락|추가|삭제|빼|더|\?/.test(x)) return false;
+  return /^(ㅇㅋ|ㅇㅇ|ok|okay|네|넵|예|응|좋아|좋네|맞아|맞네|맞습니다|맞아요|감사|고마워|고맙|땡큐|thx|thanks|thank you|확인|알겠|굿|good|👍|🙏)|맞네|맞아요|땡큐|감사|고마워|확인했/i.test(x);
+};
 const UNSUPPORTED_TEXT = '사진, PDF, 글자 메시지만 처리할 수 있어요. 음성 메시지는 아직 지원하지 않아요.';
 const TTL = { asking: 3 * 864e5, notdoc: 3 * 864e5, askpay: 3 * 864e5, pending: 14 * 864e5 };
 const PAY_ASK_WAIT = 2 * 3600e3; // 직원이 2시간 안에 결제 수단을 안 알려 주면 그냥 회계 담당에게
@@ -314,7 +321,7 @@ export function createBot({
         `📅 ${d.date || '-'}`,
         `💰 ${moneyLine(d).split('\n')[0]}`,
         `🛒 ${d.details || '-'}`,
-        d.prepaid ? `💳 ${prepaidRef(d.name, d.refTpl)}` : null,
+        d.prepaid ? `💳 ${prepaidRef(d.name, d.refTpl)}\n   → 회계 담당이 승인하면 [입금완료] 버튼을 보내 드려요. 회사에서 돈을 받은 뒤 눌러 주세요.` : null,
         '',
         '회계 담당 승인 후 장부에 저장돼요. 틀린 곳은 답장으로 알려 주세요.',
       ].filter((x) => x !== null).join('\n');
@@ -514,7 +521,10 @@ export function createBot({
     delete d.split;
     if (rest.length) {
       const n = rest.length + 1;
-      await wa.sendText(d.phone, `사진에 영수증이 ${n}장 있어서 ${n}건으로 나눠 접수했어요 (영수증 1장 = 장부 1행).`);
+      const pics = d.mediaIds?.length || 1;
+      await wa.sendText(d.phone, pics > n
+        ? `사진 ${pics}장을 보니 영수증은 ${n}장이에요 (한 영수증을 나눠 찍은 사진은 하나로 합쳤어요). ${n}건으로 접수했어요.`
+        : `사진에 영수증이 ${n}장 있어서 ${n}건으로 나눠 접수했어요 (영수증 1장 = 장부 1행).`);
     }
     await route(d);
     for (let i = 0; i < rest.length; i++) {
@@ -750,9 +760,6 @@ export function createBot({
         return applyPayAnswer(d, { kind: 'card', label: want, four: fours[0] || '' });
       }
       const ans = map[v] ? { kind: 'card', label: map[v], four: v } : { kind: v };
-      if (ans.kind === 'prepaid') {
-        await wa.sendText(d.phone, '개인 돈(선지불)으로 접수했어요.\n회사에서 돈을 입금받으면 비서가 보낸 [입금완료] 버튼을 눌러 주세요.');
-      }
       return applyPayAnswer(d, ans);
     }
     if (action === 'date') {
@@ -849,6 +856,10 @@ export function createBot({
       if (isCancelText(t)) { drafts.delete(mine.id); media.delete(mine.id); persist(); return wa.sendText(msg.from, `${mine.id}를 취소했어요.`); }
       if (mine.state === 'notdoc' && /^(등록|맞아|맞아요|yes)$/i.test(t)) mine.forceReceipt = true;
       return correct(mine, t, false);
+    }
+    // "맞네 땡큐"·"확인" 같은 인사·확인은 정정이 아님 → 다시 읽지 않음
+    if (isAckText(t) && ((mine && mine.state === 'pending') || (isApprover && drafts.get(focus.get(msg.from))?.state === 'pending'))) {
+      return wa.sendText(msg.from, '네 👍');
     }
     // 승인자: 마지막으로 본 카드에 대한 정정
     const focused = isApprover && drafts.get(focus.get(msg.from));
